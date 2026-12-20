@@ -60,8 +60,8 @@ Python and Flask, SQLite, Jinja templates and Bootstrap. Passwords are stored as
 ## Run it locally
 
 ```bash
-git clone https://github.com/mehranyom/IWAProject.git
-cd IWAProject
+git clone https://github.com/mehranyom/guild-booking-app.git
+cd guild-booking-app
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
