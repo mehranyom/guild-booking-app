@@ -4,6 +4,10 @@ from model import User
 from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime, timedelta
 
+
+ROLE_CAPACITY = {'Warrior': 4, 'Mage': 3, 'Healer': 2}
+WEEKLY_LIMIT = 3
+
 def get_db_connection():
     """
     Connects to the local SQLite database file and configures the connection
@@ -47,7 +51,11 @@ def get_quest_program(day_filter=None, type_filter=None, difficulty_filter=None,
         params.append(difficulty_filter)
 
     # Validate against the required places for each role category.
-    capacities = {'Warrior': (4, warrior_req), 'Mage': (3, mage_req), 'Healer': (2, healer_req)}
+    capacities = {
+        'Warrior': (ROLE_CAPACITY['Warrior'], warrior_req),
+        'Mage': (ROLE_CAPACITY['Mage'], mage_req),
+        'Healer': (ROLE_CAPACITY['Healer'], healer_req),
+    }
     
     for role_name, (max_cap, req_places) in capacities.items():
         if req_places > 0:
@@ -257,7 +265,7 @@ def get_role_availability(sid):
     conn.close()
 
     # Base capacity constraints defined by the exam requirements.
-    availability = {'Warrior': 4, 'Mage': 3, 'Healer': 2}
+    availability = ROLE_CAPACITY.copy()
     
     # Subtract currently reserved places to find the remaining availability
     for row in results:
@@ -286,17 +294,40 @@ def get_adventurer_schedule(uid):
     return schedule
 
 
+def places_are_free(conn, sid, uid, party_role, places, exclude_pid=0):
+    """
+    Checks the role capacity and the weekly limit on an open connection.
+    exclude_pid skips one booking, which is needed when the user is changing it.
+    """
+    taken = conn.execute(
+        'SELECT COALESCE(SUM(places_reserved), 0) FROM participations WHERE SId = ? AND party_role = ? AND PId != ?',
+        (sid, party_role, exclude_pid)).fetchone()[0]
+    booked_by_user = conn.execute(
+        'SELECT COALESCE(SUM(places_reserved), 0) FROM participations WHERE UId = ? AND PId != ?',
+        (uid, exclude_pid)).fetchone()[0]
+
+    return (taken + places <= ROLE_CAPACITY.get(party_role, 0)
+            and booked_by_user + places <= WEEKLY_LIMIT)
+
+
 def join_session(sid, uid, party_role, places):
-    """Inserts a new participation record linking the user to a session with their selected role and places."""
+    """
+    Saves a booking. Returns False if the places are no longer free.
+    BEGIN IMMEDIATE makes other bookings wait, so nobody can take the places between the check and the save.
+    """
     conn = get_db_connection()
-    query = '''
-        INSERT INTO participations (SId, UId, party_role, places_reserved)
-        VALUES (?, ?, ?, ?)
-    '''
-    cursor = conn.cursor()
-    cursor.execute(query, (sid, uid, party_role, places))
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        if not places_are_free(conn, sid, uid, party_role, places):
+            return False
+        conn.execute('''
+            INSERT INTO participations (SId, UId, party_role, places_reserved)
+            VALUES (?, ?, ?, ?)
+        ''', (sid, uid, party_role, places))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
 
 
 def get_user_participations(user_id):
@@ -347,16 +378,20 @@ def cancel_participation(participation_id, user_id):
     conn.close()
 
 def update_participation(participation_id, user_id, new_role, new_places):
-    """Updates the role category and number of reserved places for an existing participation."""
+    """Changes the role and places of a booking. Returns False if the places are no longer free."""
     conn = get_db_connection()
-    query = '''
-        UPDATE participations 
-        SET party_role = ?, places_reserved = ? 
-        WHERE PId = ? AND UId = ?
-    '''
-    conn.execute(query, (new_role, new_places, participation_id, user_id))
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        booking = conn.execute('SELECT SId FROM participations WHERE PId = ? AND UId = ?',
+                               (participation_id, user_id)).fetchone()
+        if not booking or not places_are_free(conn, booking['SId'], user_id, new_role, new_places, participation_id):
+            return False
+        conn.execute('UPDATE participations SET party_role = ?, places_reserved = ? WHERE PId = ?',
+                     (new_role, new_places, participation_id))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
 
 
 # --- Guild Master Dashboard Related ---

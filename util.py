@@ -56,11 +56,11 @@ def handle_booking_request(session_id, session_data, availability, current_day, 
         return redirect(url_for('session_detail', session_id=session_id))
 
     party_role = request.form.get('party_role')
-    places = int(request.form.get('places_reserved', 1))
+    places = request.form.get('places_reserved', 0, type=int)
 
     # checking that input for number of reserves is limited between 1 and 2
     if places < 1 or places > 2:
-        flash("You can reserve at most 2 places per quest session.", "danger")
+        flash("You can reserve 1 or 2 places per quest session.", "danger")
         return redirect(url_for('session_detail', session_id=session_id))
 
     # Once all places for a role category are taken, it is no longer possible to join with that role.
@@ -73,8 +73,8 @@ def handle_booking_request(session_id, session_data, availability, current_day, 
     # Each adventurer can reserve at most 2 places per session and join at most 3 sessions (total places) per week.
     total_places_booked = sum(task['places_reserved'] for task in schedule)
     
-    if total_places_booked + places > 3:
-        flash(f"Weekly limit reached! You can only reserve {3 - total_places_booked} more place(s) this week.", "danger")
+    if total_places_booked + places > db.WEEKLY_LIMIT:
+        flash(f"Weekly limit reached! You can only reserve {db.WEEKLY_LIMIT - total_places_booked} more place(s) this week.", "danger")
         return redirect(url_for('session_detail', session_id=session_id))
 
     # Verify time constraints.
@@ -83,7 +83,10 @@ def handle_booking_request(session_id, session_data, availability, current_day, 
         return redirect(url_for('session_detail', session_id=session_id))
 
     # If all checks pass, record the participation
-    db.join_session(session_id, current_user.UId, party_role, places)
+    # The database checks the places again while saving, in case someone else booked in the meantime.
+    if not db.join_session(session_id, current_user.UId, party_role, places):
+        flash("Those places have just been taken. Please try again.", "danger")
+        return redirect(url_for('session_detail', session_id=session_id))
     flash(f"Successfully joined the quest as {party_role} (Places: {places})!", "success")
     return redirect(url_for('index'))
 
@@ -116,7 +119,11 @@ def can_modify_session(session_day, session_time, current_day, current_time):
 
 def handle_username_update(form_data, user_id):
     """Processes an update to the user's username identifier."""
-    new_username = form_data.get('username')
+    new_username = form_data.get('username', '').strip()
+    if not new_username:
+        flash('Please enter a username.', 'danger')
+        return
+    
     success = db.update_user_profile(user_id=user_id, new_username=new_username)
     
     if success:
@@ -129,6 +136,10 @@ def handle_password_update(form_data, user_id):
     new_password = form_data.get('password')
     confirm_password = form_data.get('confirm_password')
     
+    if not new_password:
+        flash('Please enter a new password.', 'danger')
+        return
+        
     if new_password != confirm_password:
         flash('New passwords do not match. Please try again.', 'danger')
         return

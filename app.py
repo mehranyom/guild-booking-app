@@ -9,13 +9,14 @@ from flask_login import (
 import db
 import util
 import os
+import secrets
 from werkzeug.utils import secure_filename
 from flask_wtf.csrf import CSRFProtect
 
 app = Flask(__name__)
 
 # Required by Flask for session management
-app.config['SECRET_KEY'] = '8f42a73054b17c43d03f0254c79893d5' 
+app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY') or secrets.token_hex(32) 
 # Required by Flask for securing forms to validate them on the back end.
 csrf = CSRFProtect(app)
 
@@ -33,6 +34,9 @@ SIMULATED_TIME = "11:00"
 # Constant variables defining the two types of registered users.
 GM = 'Guild Master'
 AD = 'Adventurer'
+
+# The passwords of these accounts are public (see the readme), so nobody can edit their profiles.
+DEMO_USERS = {'juan', 'pablo', 'stefano_gm', 'vincent_v', 'mia_wallace', 'icarus', 'satoshi'}
 
 # --- FLASK-LOGIN SETUP ---
 # Use of Flask-Login for authentication management as per technical requirements.
@@ -53,9 +57,9 @@ def index():
     day_filter = request.args.get('day')
     type_filter = request.args.get('quest_type')
     difficulty_filter = request.args.get('difficulty')
-    warrior_places = int(request.args.get('warrior_places', 0))
-    mage_places = int(request.args.get('mage_places', 0))
-    healer_places = int(request.args.get('healer_places', 0))
+    warrior_places = request.args.get('warrior_places', 0, type=int)
+    mage_places = request.args.get('mage_places', 0, type=int)
+    healer_places = request.args.get('healer_places', 0, type=int)
     
     # Retrieve the filtered sessions from the database
     sessions = db.get_quest_program(
@@ -106,6 +110,10 @@ def register():
 def edit_profile():
     # Allows authenticated users to update their profile information
     if request.method == 'POST':
+        if current_user.username in DEMO_USERS:
+            flash('This is a shared test account, so its profile cannot be changed. Register to try this page.', 'warning')
+            return redirect(url_for('edit_profile'))
+
         update_type = request.form.get('update_type')
 
         # Route the request to the appropriate helper function based on the form submitted
@@ -264,11 +272,11 @@ def modify_booking(participation_id):
         return redirect(url_for('index'))
 
     new_role = request.form.get('party_role')
-    new_places = int(request.form.get('places_reserved', 1))
+    new_places = request.form.get('places_reserved', 0, type=int)
 
     # checking that input for number of reserves is limited between 1 and 2
     if new_places < 1 or new_places > 2:
-        flash("You can reserve at most 2 places per quest session.", "danger")
+        flash("You can reserve 1 or 2 places per quest session.", "danger")
         return redirect(url_for('profile'))
 
     part = db.get_participation_by_id(participation_id, current_user.UId)
@@ -296,13 +304,15 @@ def modify_booking(participation_id):
     schedule = db.get_adventurer_schedule(current_user.UId)
     current_total_places = sum(task['places_reserved'] for task in schedule)
     
-    if (current_total_places - part['places_reserved'] + new_places) > 3:
-        flash("Modification exceeds your weekly limit of 3 quest places.", "danger")
+    if (current_total_places - part['places_reserved'] + new_places) > db.WEEKLY_LIMIT:
+        flash(f"Modification exceeds your weekly limit of {db.WEEKLY_LIMIT} quest places.", "danger")
         return redirect(url_for('profile'))
 
     # Execute the modification in the database
-    db.update_participation(participation_id, current_user.UId, new_role, new_places)
-    flash("Quest participation modified successfully.", "success")
+    if db.update_participation(participation_id, current_user.UId, new_role, new_places):
+        flash("Quest participation modified successfully.", "success")
+    else:
+        flash("Those places have just been taken. Please try again.", "danger")
     return redirect(url_for('profile'))
 
 
@@ -346,7 +356,7 @@ def gm_dashboard():
 
             session_dict = dict(row)
             # Total capacity is 9 places (4 Warrior + 3 Mage + 2 Healer).
-            session_dict['remaining_places'] = 9 - row['total_reserved'] 
+            session_dict['remaining_places'] = sum(db.ROLE_CAPACITY.values()) - row['total_reserved']
             session_dict['most_requested'] = most_requested
             
             quests_grouped[qid]['sessions'].append(session_dict)
@@ -422,7 +432,7 @@ def create_quest():
     if request.method == 'POST':
         # Retrieve mandatory quest information: title, duration, type, difficulty, description, image.
         title = request.form.get('title')
-        duration = request.form.get('duration')
+        duration = request.form.get('duration', type=int)
         quest_type = request.form.get('quest_type')
         difficulty = request.form.get('difficulty')
         description = request.form.get('description')
@@ -445,7 +455,7 @@ def create_quest():
             flash("Please fill in all mandatory fields.", "danger")
             return redirect(url_for('create_quest'))
 
-        db.create_quest(title, int(duration), quest_type, difficulty, description, image_filename)
+        db.create_quest(title, duration, quest_type, difficulty, description, image_filename)        
         # Once created, a quest cannot be modified.
         flash("Quest created successfully! It is now permanently recorded.", "success")
         return redirect(url_for('gm_dashboard'))
